@@ -1,69 +1,73 @@
 package main
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
+	"time"
 )
 
-func withTestUpstream(t *testing.T, h http.HandlerFunc) {
-	t.Helper()
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
-
-	oldUpstream := upstreamURL
-	oldClient := httpClient
-	upstreamURL = srv.URL
-	httpClient = srv.Client()
-	t.Cleanup(func() {
-		upstreamURL = oldUpstream
-		httpClient = oldClient
-	})
-}
-
-func TestDoUpstreamRetriesTransientStatus(t *testing.T) {
+func TestDoUpstreamRequestRetriesTransientStatus(t *testing.T) {
 	attempts := 0
-	withTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempts++
 		if attempts == 1 {
-			http.Error(w, "bad gateway", http.StatusBadGateway)
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"text":"ok"}`))
-	})
+		_, _ = io.WriteString(w, `{"text":"ok"}`)
+	}))
+	defer srv.Close()
 
-	resp, out, err := doUpstream([]byte("body"), "multipart/form-data; boundary=x", "token", "")
+	resp, body, err := doUpstreamRequest(upstreamRequest{
+		url:         srv.URL,
+		contentType: "multipart/form-data; boundary=test",
+		body:        []byte("body"),
+		token:       "token",
+		client:      srv.Client(),
+		maxAttempts: 2,
+		baseDelay:   time.Nanosecond,
+	})
 	if err != nil {
-		t.Fatalf("doUpstream returned error: %v", err)
+		t.Fatalf("doUpstreamRequest returned error: %v", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+	if string(body) != `{"text":"ok"}` {
+		t.Fatalf("body = %q", body)
 	}
 	if attempts != 2 {
 		t.Fatalf("attempts = %d, want 2", attempts)
 	}
-	if !strings.Contains(string(out), `"ok"`) {
-		t.Fatalf("body = %q, want ok text", out)
-	}
 }
 
-func TestDoUpstreamDoesNotRetryClientStatus(t *testing.T) {
+func TestDoUpstreamRequestDoesNotRetryPermanentStatus(t *testing.T) {
 	attempts := 0
-	withTestUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempts++
 		http.Error(w, "forbidden", http.StatusForbidden)
-	})
+	}))
+	defer srv.Close()
 
-	resp, _, err := doUpstream([]byte("body"), "multipart/form-data; boundary=x", "token", "")
+	resp, _, err := doUpstreamRequest(upstreamRequest{
+		url:         srv.URL,
+		contentType: "multipart/form-data; boundary=test",
+		body:        []byte("body"),
+		token:       "token",
+		client:      srv.Client(),
+		maxAttempts: 3,
+		baseDelay:   time.Nanosecond,
+	})
 	if err != nil {
-		t.Fatalf("doUpstream returned error: %v", err)
+		t.Fatalf("doUpstreamRequest returned error: %v", err)
 	}
 	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403", resp.StatusCode)
+		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusForbidden)
 	}
 	if attempts != 1 {
-		t.Fatalf("attempts = %d, want no retry", attempts)
+		t.Fatalf("attempts = %d, want 1", attempts)
 	}
 }

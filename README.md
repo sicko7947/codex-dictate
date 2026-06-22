@@ -236,6 +236,8 @@ on macOS):
 | `CODEX_DICTATE_PROXY_PORT` | `8377` | listen port (also update the client endpoint) |
 | `CODEX_DICTATE_PROXY_HOST` | `127.0.0.1` | listen address (keep it local!) |
 | `CODEX_DICTATE_PROXY_TIMEOUT` | `900` | upstream timeout (seconds) |
+| `CODEX_DICTATE_PROXY_RETRY_ATTEMPTS` | `3` | upstream attempts for transient failures (`408`, `429`, `5xx`, network errors) |
+| `CODEX_DICTATE_PROXY_RETRY_BASE_MS` | `250` | initial retry delay; later retries use exponential backoff |
 | `CODEX_DICTATE_BROWSER_UA` | macOS Chrome UA | browser user-agent sent to ChatGPT |
 | `CODEX_DICTATE_STREAMING` | `buffered` | `buffered` is fastest for Voxtype's complete-file handoff; `auto` uses Codex-style streaming when eligible with buffered fallback; `streaming` disables fallback |
 | `CODEX_DICTATE_PROXY_NO_NORMALIZE` | unset | set to `1` to disable loudness normalization |
@@ -278,7 +280,8 @@ systemctl --user set-environment CODEX_DICTATE_PROXY_DEBUG_DIR=/tmp   # dump sen
 | Symptom | Likely cause / fix |
 |---------|--------------------|
 | **HTTP 403** on transcribe | ChatGPT token missing/expired, or Cloudflare. Make sure Codex is signed in (`codex login`); open the Codex app once to refresh. |
-| **HTTP 502** | proxy couldn't reach ChatGPT or read `~/.codex/auth.json`. Check the logs. |
+| **HTTP 429 / 5xx** | the proxy retries transient upstream failures before returning the final response. If it still fails, wait or check the proxy logs. |
+| **HTTP 502** | proxy couldn't reach ChatGPT after retries, or couldn't read `~/.codex/auth.json`. Check the logs. |
 | **(macOS) fn does nothing** | grant **Input Monitoring**; if you remapped fn in System Settings → Keyboard, set "Press 🌐 to" → **Do Nothing**, or use a different `CODEX_DICTATE_KEYCODE`. |
 | **(macOS) nothing pastes** | grant **Accessibility** (needed to synthesize Cmd+V); restart the client. |
 | **(macOS) no audio** | grant **Microphone**; check `sox` is installed (`brew install sox`). |

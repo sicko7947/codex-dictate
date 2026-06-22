@@ -241,7 +241,8 @@ systemctl --user set-environment CODEX_DICTATE_PROXY_DEBUG_DIR=/tmp   # 或改 u
 | 现象 | 可能原因 / 解决 |
 |------|----------------|
 | 转写返回 **HTTP 403** | ChatGPT token 没了/过期，或被 Cloudflare 挡。确认 Codex 已登录（`codex login`）；打开一次 Codex 应用刷新 token。 |
-| **HTTP 502** | 代理连不上 ChatGPT，或读不到 `~/.codex/auth.json`。看日志。 |
+| 转写返回 **HTTP 429 / 5xx** | 代理会先重试临时 upstream 失败（默认 3 次，指数退避）。如果最后仍失败，等一会儿或看代理日志。 |
+| **HTTP 502** | 代理重试后还是连不上 ChatGPT，或读不到 `~/.codex/auth.json`。看日志。 |
 | 句子接缝处文字乱 | `--eager-processing` 还开着——确认装了 `20-no-eager.conf`，并 `systemctl --user daemon-reload && systemctl --user restart voxtype.service`。 |
 | 声音小/漏词 | 蓝牙麦，或输入增益低。换有线麦；查 `pactl`。当前 preset 的 `[audio].device` 保持为动态的 `default`；录音前只会在系统默认是 Bluetooth 时自动选择可用的有线 `alsa_input`，所以更换 USB 麦克风不需要改配置。 |
 | 不打字 | 需要 `wtype`（Wayland）或 `ydotool`，装一个。 |

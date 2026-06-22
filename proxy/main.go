@@ -265,7 +265,12 @@ func handle(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = mw.Close()
 
-	resp, out, err := doUpstream(body.Bytes(), mw.FormDataContentType(), token, accountID)
+	resp, out, err := doUpstreamRequest(upstreamRequest{
+		contentType:      mw.FormDataContentType(),
+		body:             body.Bytes(),
+		token:            token,
+		chatGPTAccountID: accountID,
+	})
 	if err != nil {
 		writeJSON(w, 502, map[string]string{"error": "upstream: " + err.Error()})
 		return
@@ -283,39 +288,113 @@ func handle(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(out)
 }
 
-func doUpstream(body []byte, contentType, token, accountID string) (*http.Response, []byte, error) {
-	const attempts = 3
-	var lastErr error
-	for attempt := 1; attempt <= attempts; attempt++ {
-		req, err := http.NewRequest(http.MethodPost, upstreamURL, bytes.NewReader(body))
-		if err != nil {
-			return nil, nil, err
-		}
-		req.Header.Set("Content-Type", contentType)
-		setChatGPTHeaders(req.Header, token, accountID)
-		req.Header.Set("Accept", "application/json, text/plain, */*")
+type upstreamRequest struct {
+	url              string
+	contentType      string
+	body             []byte
+	token            string
+	chatGPTAccountID string
+	client           *http.Client
+	maxAttempts      int
+	baseDelay        time.Duration
+}
 
-		resp, err := httpClient.Do(req)
+func doUpstreamRequest(in upstreamRequest) (*http.Response, []byte, error) {
+	if in.url == "" {
+		in.url = upstreamURL
+	}
+	if in.client == nil {
+		in.client = httpClient
+	}
+	if in.maxAttempts <= 0 {
+		in.maxAttempts = envInt("CODEX_DICTATE_PROXY_RETRY_ATTEMPTS", 3)
+	}
+	if in.maxAttempts < 1 {
+		in.maxAttempts = 1
+	}
+	if in.baseDelay <= 0 {
+		in.baseDelay = time.Duration(envInt("CODEX_DICTATE_PROXY_RETRY_BASE_MS", 250)) * time.Millisecond
+	}
+
+	var lastResp *http.Response
+	var lastBody []byte
+	var lastErr error
+	for attempt := 1; attempt <= in.maxAttempts; attempt++ {
+		req, _ := http.NewRequest(http.MethodPost, in.url, bytes.NewReader(in.body))
+		req.Header.Set("Content-Type", in.contentType)
+		req.Header.Set("Authorization", "Bearer "+in.token)
+		req.Header.Set("User-Agent", env("CODEX_DICTATE_BROWSER_UA", browserUA))
+		req.Header.Set("Accept", "application/json, text/plain, */*")
+		req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+		req.Header.Set("Origin", "https://chatgpt.com")
+		req.Header.Set("Referer", "https://chatgpt.com/")
+		req.Header.Set("sec-ch-ua", `"Google Chrome";v="149", "Chromium";v="149", "Not_A Brand";v="24"`)
+		req.Header.Set("sec-ch-ua-mobile", "?0")
+		req.Header.Set("sec-ch-ua-platform", `"macOS"`)
+		if in.chatGPTAccountID != "" {
+			req.Header.Set("chatgpt-account-id", in.chatGPTAccountID)
+		}
+
+		resp, err := in.client.Do(req)
 		if err != nil {
 			lastErr = err
-			if attempt < attempts {
-				log.Printf("[proxy] upstream attempt %d/%d failed: %v", attempt, attempts, err)
+			if attempt < in.maxAttempts {
+				sleepBeforeRetry(attempt, in.baseDelay, nil)
 				continue
 			}
 			return nil, nil, err
 		}
-		out, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		if !retryableStatus(resp.StatusCode) || attempt == attempts {
-			return resp, out, nil
+
+		lastResp = resp
+		lastBody = body
+		if !retryableStatus(resp.StatusCode) || attempt == in.maxAttempts {
+			return resp, body, nil
 		}
-		log.Printf("[proxy] upstream attempt %d/%d returned %d; retrying", attempt, attempts, resp.StatusCode)
+		log.Printf("[proxy] upstream transient status=%d attempt=%d/%d preview=%q",
+			resp.StatusCode, attempt, in.maxAttempts, preview(body, 300))
+		sleepBeforeRetry(attempt, in.baseDelay, resp)
 	}
-	return nil, nil, lastErr
+	return lastResp, lastBody, lastErr
 }
 
 func retryableStatus(code int) bool {
-	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500
+	switch code {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests,
+		http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func sleepBeforeRetry(attempt int, base time.Duration, resp *http.Response) {
+	if resp != nil {
+		if d, ok := retryAfter(resp.Header.Get("Retry-After")); ok {
+			time.Sleep(d)
+			return
+		}
+	}
+	time.Sleep(base * time.Duration(1<<(attempt-1)))
+}
+
+func retryAfter(v string) (time.Duration, bool) {
+	if v == "" {
+		return 0, false
+	}
+	if seconds, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && seconds >= 0 {
+		return time.Duration(seconds) * time.Second, true
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		d := time.Until(t)
+		if d < 0 {
+			d = 0
+		}
+		return d, true
+	}
+	return 0, false
 }
 
 func preview(b []byte, n int) string {
