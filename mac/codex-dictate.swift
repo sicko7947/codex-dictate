@@ -80,6 +80,19 @@ let soxPath: String = {
 
 let recDir = NSTemporaryDirectory()
 
+// Every recording is copied here before it is transcribed, so a stuck stop or a
+// failed request can never lose the audio (NSTemporaryDirectory is overwritten
+// by the next take). Override with CODEX_DICTATE_SAVE_DIR; set it to "" to disable.
+let saveDir: String? = {
+    if let v = ProcessInfo.processInfo.environment["CODEX_DICTATE_SAVE_DIR"] {
+        return v.isEmpty ? nil : v
+    }
+    let base = FileManager.default.urls(for: .applicationSupportDirectory,
+                                        in: .userDomainMask).first
+    guard let base else { return nil }
+    return base.appendingPathComponent("codex-dictate/recordings").path
+}()
+
 // All record start/stop + network work runs on this serial queue so the main
 // run loop (and the fn-key monitor) never blocks on sox or the HTTP round-trip.
 let work = DispatchQueue(label: "codex-dictate.work")
@@ -323,6 +336,18 @@ func startRecording() {
                                                         "-e", "signed-integer", path]
             do {
                 try p.run()
+                // If sox dies on its own (device unplugged, TCC prompt dismissed,
+                // crash) while we still think we're recording, stop waiting for a
+                // key release that may never come and finalize what we have.
+                p.terminationHandler = { proc in
+                    work.async {
+                        guard recording,
+                              recordings.contains(where: { $0.process === proc }) else { return }
+                        FileHandle.standardError.write(
+                            "[codex-dictate] sox exited unexpectedly; finalizing\n".data(using: .utf8)!)
+                        finishRecordingAndTranscribe()
+                    }
+                }
                 recordings.append(Recording(label: label, path: path, process: p))
             } catch {
                 FileHandle.standardError.write(
@@ -356,6 +381,93 @@ func stopRecordingAndTranscribe() {
     }
 }
 
+// Reap a child without Foundation's `waitUntilExit`, which can block forever if
+// the termination notification never arrives (seen in the field: the work queue
+// froze on waitUntilExit while sox was already gone). Poll waitpid ourselves and
+// escalate signals with hard deadlines, so this can never hang the pipeline.
+@discardableResult
+func waitExit(_ pid: pid_t, timeout: TimeInterval) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        var status: Int32 = 0
+        let r = waitpid(pid, &status, WNOHANG)
+        if r == pid { return true }   // exited and reaped
+        if r == -1 { return true }    // ECHILD: already reaped elsewhere
+        usleep(20_000)                // 20 ms
+    }
+    return false
+}
+
+func stopProcess(_ p: Process) {
+    let pid = p.processIdentifier
+    guard pid > 0 else { return }
+    // SIGINT lets sox finalize the WAV header cleanly.
+    kill(pid, SIGINT)
+    if waitExit(pid, timeout: 1.5) { return }
+    FileHandle.standardError.write(
+        "[codex-dictate] sox did not stop after SIGINT; terminating\n".data(using: .utf8)!)
+    kill(pid, SIGTERM)
+    if waitExit(pid, timeout: 0.5) { return }
+    FileHandle.standardError.write(
+        "[codex-dictate] sox did not terminate; killing\n".data(using: .utf8)!)
+    kill(pid, SIGKILL)
+    _ = waitExit(pid, timeout: 0.5)
+}
+
+let saveDateFormatter: DateFormatter = {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+    return f
+}()
+
+// Persist the take before transcribing. NSTemporaryDirectory is reused by the
+// next recording, so without this a failed/hung take is lost for good.
+func saveRecording(_ choice: AudioChoice) -> String? {
+    guard let dir = saveDir else { return nil }
+    do {
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    } catch {
+        FileHandle.standardError.write(
+            "[codex-dictate] could not create save dir \(dir): \(error)\n".data(using: .utf8)!)
+        return nil
+    }
+    let stamp = saveDateFormatter.string(from: Date())
+    let dest = (dir as NSString).appendingPathComponent(
+        "codex-dictate-\(stamp)-\(sanitized(choice.label)).wav")
+    do {
+        try choice.wav.write(to: URL(fileURLWithPath: dest))
+        pruneRecordings(in: dir)
+        return dest
+    } catch {
+        FileHandle.standardError.write(
+            "[codex-dictate] could not save recording \(dest): \(error)\n".data(using: .utf8)!)
+        return nil
+    }
+}
+
+// Keep the folder small: newest 300 files, nothing older than 14 days.
+func pruneRecordings(in dir: String) {
+    let fm = FileManager.default
+    guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return }
+    let cutoff = Date().addingTimeInterval(-14 * 24 * 3600)
+    var kept: [(path: String, date: Date)] = []
+    for name in names where name.hasSuffix(".wav") {
+        let path = (dir as NSString).appendingPathComponent(name)
+        guard let attrs = try? fm.attributesOfItem(atPath: path),
+              let date = attrs[.modificationDate] as? Date else { continue }
+        if date < cutoff {
+            try? fm.removeItem(atPath: path)
+        } else {
+            kept.append((path, date))
+        }
+    }
+    kept.sort { $0.date > $1.date }
+    for old in kept.dropFirst(300) {
+        try? fm.removeItem(atPath: old.path)
+    }
+}
+
 func finishRecordingAndTranscribe() {
     guard recording else { return }
     recording = false
@@ -364,23 +476,7 @@ func finishRecordingAndTranscribe() {
     let finished = recordings
     recordings.removeAll()
     for r in finished {
-        r.process.interrupt()        // SIGINT lets sox finalize the WAV header
-    }
-    for r in finished {
-        let deadline = Date().addingTimeInterval(2)
-        while r.process.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        if r.process.isRunning {
-            FileHandle.standardError.write("[codex-dictate] sox did not stop after SIGINT; terminating\n".data(using: .utf8)!)
-            r.process.terminate()
-            Thread.sleep(forTimeInterval: 0.25)
-        }
-        if r.process.isRunning {
-            FileHandle.standardError.write("[codex-dictate] sox did not terminate; killing\n".data(using: .utf8)!)
-            kill(r.process.processIdentifier, SIGKILL)
-        }
-        r.process.waitUntilExit()
+        stopProcess(r.process)
     }
 
     guard let choice = chooseAudio(from: finished) else {
@@ -392,6 +488,10 @@ func finishRecordingAndTranscribe() {
     FileHandle.standardError.write(
         String(format: "[codex-dictate] using input=%@ rms=%.1f dB peak=%.1f dB\n",
                choice.label, choice.rmsDB, choice.peakDB).data(using: .utf8)!)
+    if let saved = saveRecording(choice) {
+        FileHandle.standardError.write(
+            "[codex-dictate] saved recording -> \(saved)\n".data(using: .utf8)!)
+    }
     guard let text = transcribe(wav: choice.wav)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
           !text.isEmpty else {
@@ -496,7 +596,7 @@ func transcribe(wav: Data) -> String? {
 
     let sem = DispatchSemaphore(value: 0)
     var result: String?
-    URLSession.shared.dataTask(with: req) { data, response, err in
+    let task = URLSession.shared.dataTask(with: req) { data, response, err in
         defer { sem.signal() }
         if let err = err {
             FileHandle.standardError.write("[codex-dictate] proxy error: \(err)\n".data(using: .utf8)!)
@@ -513,8 +613,17 @@ func transcribe(wav: Data) -> String? {
             return
         }
         result = t
-    }.resume()
-    sem.wait()
+    }
+    task.resume()
+    // The work queue is blocked here, so this wait must have a hard ceiling; a
+    // hung socket otherwise freezes dictation until the process is restarted.
+    if sem.wait(timeout: .now() + transcribeTimeout + 5) == .timedOut {
+        task.cancel()
+        FileHandle.standardError.write(
+            "[codex-dictate] transcribe timed out after \(Int(transcribeTimeout + 5))s\n"
+                .data(using: .utf8)!)
+        return nil
+    }
     return result
 }
 

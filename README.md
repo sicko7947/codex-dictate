@@ -119,6 +119,8 @@ What the macOS client does, mirroring the Linux flow:
 
 - watches the **physical fn key** (a global `NSEvent` monitor on keyCode 63),
 - records 16 kHz mono WAV with **`sox`** while held,
+- copies the take to `CODEX_DICTATE_SAVE_DIR` before transcribing, so a failed
+  request or a stuck stop never loses the audio,
 - POSTs it to the same proxy on release,
 - **pastes** the result (clipboard + Cmd+V, original clipboard restored).
 - shows a compact bottom-center status pill while listening/transcribing.
@@ -241,7 +243,8 @@ on macOS):
 
 **macOS client** (`codex-dictate`) env vars: `CODEX_DICTATE_KEYCODE` (default `63` = fn),
 `CODEX_DICTATE_LANG` (default `auto`), `CODEX_DICTATE_PROXY_URL`, `CODEX_DICTATE_SOX`,
-`CODEX_DICTATE_TRANSCRIBE_TIMEOUT`. See
+`CODEX_DICTATE_TRANSCRIBE_TIMEOUT`, `CODEX_DICTATE_SAVE_DIR` (where each take is
+copied before transcription; default `~/Library/Application Support/codex-dictate/recordings`). See
 [mac/README.md](mac/README.md).
 
 **Mic tip:** a wired/USB mic beats a Bluetooth headset for dictation by a wide

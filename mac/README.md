@@ -118,6 +118,7 @@ your cursor is.
 | `CODEX_DICTATE_FALLBACK_MARGIN_DB` | `9` | fallback must beat default by this many dB before replacing a non-silent default |
 | `CODEX_DICTATE_MAX_RECORDING_SECONDS` | `60` | safety stop if macOS misses the fn release event |
 | `CODEX_DICTATE_TRANSCRIBE_TIMEOUT` | `180` | client-side timeout for longer utterance transcription |
+| `CODEX_DICTATE_SAVE_DIR` | `~/Library/Application Support/codex-dictate/recordings` | every take is copied here before transcribing (newest 300 files, 14 days); set to empty to disable |
 | `CODEX_DICTATE_SHOW_UI` | `1` | show the small bottom-center recording/transcribing status pill; set `0` to disable |
 | `CODEX_DICTATE_CODESIGN_IDENTITY` | first local identity, else ad-hoc | signing identity used by `mac/build.sh` for stable macOS privacy grants |
 
@@ -164,7 +165,8 @@ tail -f ~/Library/Logs/io.codexdictate.proxy.log
 | No pill when holding fn | The client is not seeing the key. Check `launchctl print gui/$(id -u)/io.codexdictate.client`; re-add `~/.local/bin/codex-dictate` under Input Monitoring; ensure fn/Globe is not remapped to another system action. |
 | Pill shows, but no text appears | Check the client log. If it says `Accessibility not trusted; left transcript on clipboard`, transcription worked and macOS blocked Cmd+V. Re-add `~/.local/bin/codex-dictate` under Accessibility and restart the client. |
 | Pill says `Not pasted` | The final output step failed or the transcript was empty. The most common case is Accessibility blocking paste; the transcript may already be on the clipboard. |
-| Long hold seems stuck | The client has `CODEX_DICTATE_MAX_RECORDING_SECONDS` as a safety stop and will interrupt/terminate stuck `sox`; check logs for `max recording duration reached` or `sox did not stop`. |
+| Long hold seems stuck | The client has `CODEX_DICTATE_MAX_RECORDING_SECONDS` as a safety stop and reaps `sox` itself with hard timeouts (it never calls `waitUntilExit`, which can block forever). Check logs for `max recording duration reached`, `sox did not stop`, or `sox did not terminate; killing`. |
+| A recording seems lost | Every take is copied to `CODEX_DICTATE_SAVE_DIR` before transcribing (default `~/Library/Application Support/codex-dictate/recordings`, newest 300 files / 14 days). The client log prints `saved recording -> <path>`. |
 | Wrong mic or weak Bluetooth audio | Leave auto mode on. The installer sets `CODEX_DICTATE_FALLBACK_INPUT_DEVICE=MacBook Pro Microphone` when available, so the client records both default and fallback and uses the stronger usable signal. |
 | Proxy returns 403 | ChatGPT/Cloudflare rejected the web transcription request. Open Codex/ChatGPT so auth and browser session are fresh, then try again. |
 | Proxy returns 429 | ChatGPT temporarily rate-limited transcription. Wait for the retry window shown in the proxy response. |
