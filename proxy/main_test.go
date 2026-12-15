@@ -4,9 +4,24 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestAuthPathHonorsCodexHome(t *testing.T) {
+	t.Setenv("CODEX_HOME", "/tmp/custom-codex-home")
+	if got, want := authPath(), "/tmp/custom-codex-home/auth.json"; got != want {
+		t.Fatalf("authPath() = %q, want %q", got, want)
+	}
+
+	t.Setenv("CODEX_HOME", "")
+	home, _ := os.UserHomeDir()
+	if got, want := authPath(), filepath.Join(home, ".codex", "auth.json"); got != want {
+		t.Fatalf("authPath() = %q, want %q", got, want)
+	}
+}
 
 func TestDoUpstreamRequestRetriesTransientStatus(t *testing.T) {
 	attempts := 0

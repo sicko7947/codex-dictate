@@ -39,6 +39,9 @@ func env(k, def string) string {
 }
 
 func authPath() string {
+	if codexHome := os.Getenv("CODEX_HOME"); codexHome != "" {
+		return filepath.Join(codexHome, "auth.json")
+	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".codex", "auth.json")
 }
