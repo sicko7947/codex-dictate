@@ -21,8 +21,10 @@
 # clipboard for a manual paste — better than letting voxtype type the raw
 # transcript and trip compositor keybinds.
 #
-# Needs: wl-clipboard (wl-copy), wtype, and one of: hyprctl (Hyprland) /
-# swaymsg+jq (Sway). Without a supported compositor it falls back to Ctrl+V.
+# Needs: wl-clipboard (wl-copy) and wtype, plus hyprctl (Hyprland) or
+# swaymsg+jq (Sway) to resolve the focused window class. On Hyprland, pastes
+# go through hyprctl instead of wtype (wtype's virtual keyboard/keymap
+# allocation crashed with SIGBUS in Hyprland on 2026-09-05).
 
 set +e
 
@@ -50,14 +52,28 @@ elif command -v swaymsg >/dev/null 2>&1; then
   class="$(swaymsg -t get_tree 2>/dev/null | jq -r '.. | select(.focused? == true) | (.app_id // .window_properties.class // empty)' 2>/dev/null | head -n1)"
 fi
 
+# Hyprland: use the compositor's own key dispatch, avoiding wtype's virtual
+# keyboard/keymap allocation (SIGBUS in Hyprland on 2026-09-05). Match
+# Omarchy's explicit down/up sequence so synthetic modifiers are released.
+paste_shortcut() {
+  local mods="$1"
+  shift
+  if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+    hyprctl eval "hl.dispatch(hl.dsp.send_key_state({ mods = \"$mods\", key = \"V\", state = \"down\" })); hl.timer(function() hl.dispatch(hl.dsp.send_key_state({ mods = \"$mods\", key = \"V\", state = \"up\" })) end, { timeout = 50, type = \"oneshot\" })" >/dev/null 2>&1
+    # On failure leave text on the clipboard; never retry via wtype here.
+  else
+    wtype "$@" 2>/dev/null
+  fi
+}
+
 case "${class,,}" in
   alacritty|foot|kitty|ghostty|com.mitchellh.ghostty|org.wezfurlong.wezterm|wezterm|xterm|st|urxvt|rio|wterm|contour|konsole|gnome-terminal|tilix|terminator)
     # Terminal emulators: Ctrl+Shift+V
-    wtype -M ctrl -M shift -k v -m shift -m ctrl 2>/dev/null
+    paste_shortcut "CTRL SHIFT" -M ctrl -M shift -k v -m shift -m ctrl
     ;;
   *)
     # GUI apps, browsers, editors, VSCode (and its integrated terminal): Ctrl+V
-    wtype -M ctrl -k v -m ctrl 2>/dev/null
+    paste_shortcut "CTRL" -M ctrl -k v -m ctrl
     ;;
 esac
 

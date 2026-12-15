@@ -76,3 +76,6 @@ on_transcription = false
 [text]
 # Leave word fixups to the model. Add local overrides here only if you want them.
 # replacements = { "pullrequest" = "pull request" }
+
+[meeting]
+enabled = true
