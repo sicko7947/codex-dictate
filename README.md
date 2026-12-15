@@ -236,6 +236,7 @@ on macOS):
 | `CODEX_DICTATE_PROXY_PORT` | `8377` | listen port (also update the client endpoint) |
 | `CODEX_DICTATE_PROXY_HOST` | `127.0.0.1` | listen address (keep it local!) |
 | `CODEX_DICTATE_PROXY_TIMEOUT` | `900` | upstream timeout (seconds) |
+| `CODEX_HOME` | `~/.codex` | Codex home to read `auth.json` from; set it if your Codex uses a non-default `CODEX_HOME` |
 | `CODEX_DICTATE_PROXY_RETRY_ATTEMPTS` | `3` | upstream attempts for transient failures (`408`, `429`, `5xx`, network errors) |
 | `CODEX_DICTATE_PROXY_RETRY_BASE_MS` | `250` | initial retry delay; later retries use exponential backoff |
 | `CODEX_DICTATE_BROWSER_UA` | macOS Chrome UA | browser user-agent sent to ChatGPT |
